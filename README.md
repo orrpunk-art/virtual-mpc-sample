@@ -103,6 +103,30 @@ hardware to test Akai's 6.18 kernel, LoadPin policy, USB Audio or round-trip lat
 For a developer autorun, enable Developer Mode in the virtual MPC's MIDI Config
 and package `autorun.sh` at the SD root.
 
+## Rebuild the virtual eMMC
+
+A normal build keeps the existing `emmc.base.qcow2`. To recreate the base image,
+stop the VM and run this command on macOS or Linux.
+
+```bash
+REBUILD_EMMC=1 python3 lab.py build images
+```
+
+In PowerShell, set `$env:REBUILD_EMMC = '1'` before running `py lab.py build images`,
+then clear the variable with `Remove-Item Env:REBUILD_EMMC`.
+
+Back up the base image and its `run/emmc.qcow2` together before rebuilding. If you
+imported the factory library, restore it with `python3 lab.py build content`.
+`python3 lab.py reset` deletes the VM's working disk, including projects and settings.
+
+## Melodee in the emulator
+
+Melodee 0.10.3 was tested on firmware 1.4.0.8. For browser audio, set `sample-base`
+to use the ALSA device `hw:Loopback,0,0` for input and output. Stop the stock app
+and audio bridge first to release Loopback, then restart the bridge after Melodee
+launches. The guide shows how to start Melodee directly over SSH and how to restore
+the stock app. [Launch and restore commands](docs/USAGE.md#melodee-in-the-vm).
+
 ## Documentation
 
 | | |

@@ -6,6 +6,9 @@
 打击垫、旋钮和按键的顶部面板，带各种接口的背板，SD 卡槽和 USB-C。支持 macOS、Linux 和
 Windows；在 Apple Silicon 上速度最快。
 
+可选的 [1.4.0.8 配置](#固件-1408)运行与 MPC Sample 真机相同版本的原厂用户空间程序，使用虚拟内核，
+并通过 dm-verity 校验原厂根文件系统的完整性。
+
 ![Virtual MPC Sample：上方是带接口的背板，下方是设备本身，右侧是虚拟设备机架](docs/img/panel.jpg)
 
 | `/content` 上的出厂音色库 | Trim 页面 | 电源键：应用询问 | ……保存并关机 |
@@ -42,15 +45,14 @@ Windows；在 Apple Silicon 上速度最快。
 
 ## 快速开始
 
-使用 1.4.0.8 固件时，请参阅[独立配置说明](README.md#firmware-1408)。
-
 需要 QEMU 9+、Docker（仅构建时需要）、Python 3.9+ 和 OpenSSH 客户端。
 
 1. 克隆本仓库。
 2. 将 inMusic 的固件更新镜像保存为 `firmware/Firmware/MPCSAMPLE-1.3.0.12-update.img`
    （此路径已被 Git 忽略）。在 macOS 更新程序中，镜像位于 `Contents/Resources/Update.img`。
-   构建时会根据 `inputs.sha256` 校验镜像的 SHA-256，将缺少的分区解包到 `firmware/extracted/`，
-   并校验分区的 SHA-256。已有的分区文件会继续使用。
+   构建时会根据 `inputs.sha256` 校验镜像的 SHA-256，将缺少的分区解包到 `firmware/extracted/`
+   （`part1` 为 boot，`part2` 为 rootfs，`parr` 为 recovery），并再次校验分区的 SHA-256。
+   已有的分区文件会继续使用。
 3. 构建并运行：
 
    ```bash
@@ -70,7 +72,27 @@ python3 lab.py reset             # 下次从干净的 eMMC 启动
 Windows 上使用 `py lab.py ...`。macOS 上请从 Terminal.app 或 iTerm 启动，不要在 IDE 或其他应用的
 终端面板中启动：macOS 可能会降低其优先级，导致声音出现爆音。
 
-### 重建虚拟 eMMC
+## 固件 1.4.0.8
+
+1. 下载 `MPCSAMPLE-1.4.0.8-update.img`。镜像链接见 [Akai 更新清单](https://imb-web-az0x-updates.s3.amazonaws.com/mpc-sample/mpc-sample.version.json)。
+2. 将镜像保存到 `firmware/1.4.0.8/`，也可以用 `FW_DIR` 指定镜像所在目录。构建时会按清单校验镜像的 SHA-256，解包缺少的分区并校验其哈希。
+3. 停止正在运行的虚拟机，并为所有 `lab.py` 命令使用同一个固件配置。
+
+```bash
+export MPC_FIRMWARE=1.4.0.8
+python3 lab.py build bridge images   # 首次克隆后还需运行 'build kernel'
+python3 lab.py run --headless
+```
+
+在 PowerShell 中使用 `$env:MPC_FIRMWARE = '1.4.0.8'`。此配置将磁盘镜像、密钥、SD 卡数据和日志保存在
+`out/1.4.0.8` 下。两个配置共用虚拟内核和端口。要切回 1.3.0.12，请停止运行 1.4.0.8 的虚拟机并清除
+`MPC_FIRMWARE`。
+
+此配置保留 Akai FIT 镜像中的原厂 dm-verity 根哈希。在模拟器内核下，QEMU 提供虚拟显示、MIDI 和
+ALSA Loopback 音频。测试 Akai 6.18 内核、LoadPin 策略、USB 音频或往返延迟时，请使用真机。
+如需运行 `autorun.sh`，请在虚拟 MPC 的 MIDI Config 中启用 Developer Mode，并将脚本放在 SD 卡根目录。
+
+## 重建虚拟 eMMC
 
 常规构建会保留已有的 `emmc.base.qcow2`。如需重建基础镜像，请先停止虚拟机，然后在
 macOS 或 Linux 上运行以下命令。
@@ -85,12 +107,12 @@ REBUILD_EMMC=1 python3 lab.py build images
 重建前，请一起备份基础镜像和工作磁盘 `run/emmc.qcow2`。如果已经导入出厂音色库，
 可用 `python3 lab.py build content` 恢复。`python3 lab.py reset` 会删除工作磁盘及其中的工程和设置。
 
-### 在模拟器中运行 Melodee
+## 在模拟器中运行 Melodee
 
 Melodee 0.10.3 已在 1.4.0.8 固件上验证。若要在浏览器中播放声音，请将 `sample-base`
 的音频输入和输出都设为 ALSA 设备 `hw:Loopback,0,0`。启动前先停止原厂应用和音频桥，
-释放 Loopback；启动 Melodee 后再开启音频桥。第一段命令通过 SSH 直接启动 Melodee，
-第二段命令恢复原厂应用。[启动和恢复命令](docs/USAGE.md#melodee-in-the-vm)。
+释放 Loopback；启动 Melodee 后再开启音频桥。指南说明如何通过 SSH 直接启动 Melodee，
+以及如何恢复原厂应用。[启动和恢复命令](docs/USAGE.md#melodee-in-the-vm)。
 
 ## 文档
 
