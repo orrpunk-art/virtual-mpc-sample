@@ -479,8 +479,13 @@ def cmd_preload(a):
 def cmd_stop(a):
     if not port_open(PORTS["qmp"]):
         die("the VM is not running")
-    if not shut_down():                       # as on the device: power key, Yes, the app saves
-        print("lab: no shutdown after 60 s (a question on the screen?), quitting QEMU: unsaved changes are lost")
+    try:
+        clean_shutdown = shut_down()
+    except OSError as exc:
+        print(f"lab: guest shutdown failed ({exc}), quitting QEMU: unsaved changes may be lost")
+    else:
+        if not clean_shutdown:
+            print("lab: no shutdown after 60 s (a question on the screen?), quitting QEMU: unsaved changes are lost")
     qmp("quit")
     wait_closed(PORTS["qmp"], 10)
     wait_closed(PORTS["panel"], 5)            # `run` closes its panel server after QEMU exits;
@@ -929,6 +934,18 @@ def selftest():
     finally:
         shutil.rmtree(FW_DIR)
         FW_DIR = saved
+
+    from contextlib import redirect_stdout
+    from unittest.mock import Mock, patch
+
+    stop_qmp = Mock()
+    stop_output = io.StringIO()
+    with patch.multiple(__name__, port_open=Mock(return_value=True),
+                        shut_down=Mock(side_effect=TimeoutError("control surface timed out")),
+                        qmp=stop_qmp, wait_closed=Mock()), redirect_stdout(stop_output):
+        cmd_stop(None)
+    stop_qmp.assert_called_once_with("quit")
+    assert "unsaved changes may be lost" in stop_output.getvalue()
     print("lab selftest ok")
 
 
