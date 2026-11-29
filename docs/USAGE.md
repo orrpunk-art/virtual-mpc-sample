@@ -89,6 +89,47 @@ After changing a profile's firmware inputs and rebuilding its base, use `python3
 to start with a clean working disk on the new base. `reset` deletes the working disk,
 including any projects and settings in `/data`.
 
+### Melodee in the VM
+
+The release starts with `hw:I2S,0`, the audio device on the physical MPC. On the
+1.4.0.8 VM, use `hw:Loopback,0,0` for stereo playback and capture. Stop the lab audio
+bridge along with the stock app so the old four-channel stream releases the device.
+Start the bridge again after launching Melodee so it can pick up the stereo stream.
+
+With the 1.4.0.8 VM running on macOS or Linux, run the following from the repo root.
+Use the official [Melodee 0.10.3 release zip](https://github.com/keremimo/melodee-sample/releases/tag/v0.10.3).
+
+```bash
+unzip /path/to/Melodee-MPC-Sample-v0.10.3.zip -d out/1.4.0.8/share/melodee-card
+
+MPC_FIRMWARE=1.4.0.8 python3 lab.py ssh 'sh -s' <<'SH'
+set -eu
+src=/lab/melodee-card/autorun/melodee
+run=/run/sample-base-release-emu
+mkdir -p "$run"
+cp "$src/sample-base" "$run/sample-base"
+chmod 755 "$run/sample-base"
+printf '%s\n' "$src" > "$run/sd-folder"
+
+systemctl stop ac50.service mpclab-audio.service
+systemd-run --collect --unit=melodee-emulator "$run/sample-base" --app melodee \
+  --audio-output hw:Loopback,0,0 --audio-input hw:Loopback,0,0 \
+  --usb-input off --usb-output off
+systemctl start mpclab-audio.service
+SH
+```
+
+Open the browser panel and click it once to enable audio. For a playback check, put
+a WAV on the virtual SD card, load it onto a drum pad in Melodee and hit that pad.
+Stereo output at 44.1 kHz was verified through the panel's audio stream on 1.4.0.8.
+The commands launch Melodee directly from the guest shell.
+
+To return to the stock app, run the following from the host.
+
+```bash
+MPC_FIRMWARE=1.4.0.8 python3 lab.py ssh 'systemctl stop melodee-emulator.service mpclab-audio.service; systemctl start ac50.service mpclab-audio.service'
+```
+
 ### Factory library (stock content)
 
 The factory library is not in this repository and not in the firmware update. Take it from

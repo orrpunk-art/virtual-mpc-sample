@@ -70,6 +70,28 @@ python3 lab.py reset             # 下次从干净的 eMMC 启动
 Windows 上使用 `py lab.py ...`。macOS 上请从 Terminal.app 或 iTerm 启动，不要在 IDE 或其他应用的
 终端面板中启动：macOS 可能会降低其优先级，导致声音出现爆音。
 
+### 重建虚拟 eMMC
+
+常规构建会保留已有的 `emmc.base.qcow2`。如需重建基础镜像，请先停止虚拟机，然后在
+macOS 或 Linux 上运行以下命令。
+
+```bash
+REBUILD_EMMC=1 python3 lab.py build images
+```
+
+在 PowerShell 中，先设置 `$env:REBUILD_EMMC = '1'`，再运行 `py lab.py build images`，
+最后用 `Remove-Item Env:REBUILD_EMMC` 清除该变量。
+
+重建前，请一起备份基础镜像和工作磁盘 `run/emmc.qcow2`。如果已经导入出厂音色库，
+可用 `python3 lab.py build content` 恢复。`python3 lab.py reset` 会删除工作磁盘及其中的工程和设置。
+
+### 在模拟器中运行 Melodee
+
+Melodee 0.10.3 已在 1.4.0.8 固件上验证。若要在浏览器中播放声音，请将 `sample-base`
+的音频输入和输出都设为 ALSA 设备 `hw:Loopback,0,0`。启动前先停止原厂应用和音频桥，
+释放 Loopback；启动 Melodee 后再开启音频桥。第一段命令通过 SSH 直接启动 Melodee，
+第二段命令恢复原厂应用。[启动和恢复命令](docs/USAGE.md#melodee-in-the-vm)。
+
 ## 文档
 
 详细文档为英文：
