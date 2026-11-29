@@ -91,6 +91,8 @@ including any projects and settings in `/data`.
 
 ### Melodee in the VM
 
+**English** · [Русский](MELODEE.ru.md) · [中文](MELODEE.zh-CN.md)
+
 The release starts with `hw:I2S,0`, the audio device on the physical MPC. On the
 1.4.0.8 VM, use `hw:Loopback,0,0` for stereo playback and capture. Stop the lab audio
 bridge along with the stock app so the old four-channel stream releases the device.

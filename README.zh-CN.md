@@ -112,7 +112,7 @@ REBUILD_EMMC=1 python3 lab.py build images
 Melodee 0.10.3 已在 1.4.0.8 固件上验证。若要在浏览器中播放声音，请将 `sample-base`
 的音频输入和输出都设为 ALSA 设备 `hw:Loopback,0,0`。启动前先停止原厂应用和音频桥，
 释放 Loopback；启动 Melodee 后再开启音频桥。指南说明如何通过 SSH 直接启动 Melodee，
-以及如何恢复原厂应用。[启动和恢复命令](docs/USAGE.md#melodee-in-the-vm)。
+以及如何恢复原厂应用。[启动和恢复命令](docs/MELODEE.zh-CN.md)。
 
 ## 文档
 
