@@ -18,6 +18,7 @@ import collections
 import hashlib
 import json
 import os
+import re
 import socket
 import struct
 import sys
@@ -153,8 +154,8 @@ def take_frame(buf):
             return None, buf
         return bytes(buf[:end + 1]), buf[end + 1:]
     n = 2 if (buf[0] & 0xF0) in (0xC0, 0xD0) else 3
-    if buf[0] >= 0xF8:
-        n = 1
+    if buf[0] >= 0xF0:                           # system common/realtime: F1, F3 take 1 data byte, F2 two
+        n = {0xF1: 2, 0xF2: 3, 0xF3: 2}.get(buf[0], 1)
     if len(buf) < n:
         return None, buf
     return bytes(buf[:n]), buf[n:]
@@ -171,7 +172,7 @@ def uart_loop(port, owner):
                 if not chunk:
                     break
                 owner.feed(chunk)
-        except OSError:
+        except Exception:                        # any owner error: reconnect, never lose the thread
             pass
         owner.attach(None)
         time.sleep(1)
@@ -252,6 +253,7 @@ class ExtMidi:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.wlock = threading.Lock()               # one writer at a time on the socket
         self.sock, self.connected, self.loop = None, False, False
         self.out_parser, self.in_parser = MidiParser(), MidiParser()
         self.log = collections.deque(maxlen=300)   # (time, "out"|"in", hex, text)
@@ -262,11 +264,14 @@ class ExtMidi:
     def attach(self, s):
         with self.lock:
             self.sock, self.connected = s, s is not None
+            self.out_parser, self.in_parser = MidiParser(), MidiParser()   # no half message across a reconnect
 
     def feed(self, chunk):                          # MIDI OUT jack
         if self.loop:
             self.send(chunk, echo=True)
-        for m in self.out_parser.feed(chunk):
+        with self.lock:
+            msgs = self.out_parser.feed(chunk)
+        for m in msgs:
             self.record("out", m)
 
     def send(self, data, echo=False):               # MIDI IN jack
@@ -274,8 +279,11 @@ class ExtMidi:
             s = self.sock
         if s is None:
             return False
-        s.sendall(data)
-        for m in self.in_parser.feed(data):
+        with self.wlock:
+            s.sendall(data)
+        with self.lock:
+            msgs = self.in_parser.feed(data)
+        for m in msgs:
             self.record("in", m, echo)
         return True
 
@@ -296,7 +304,8 @@ class ExtMidi:
             c = list(self.clock)
         if len(c) < 12 or time.time() - c[-1] > 1:
             return None
-        return round(60 / (24 * (c[-1] - c[0]) / (len(c) - 1)), 1)
+        span = c[-1] - c[0]
+        return round(60 / (24 * span / (len(c) - 1)), 1) if span > 0 else None
 
     def snapshot(self, since=0):
         with self.lock:
@@ -458,8 +467,8 @@ class Qmp:
             return None
         with open(self.ppm, "rb") as f:
             data = f.read()
-        magic, w, h, maxval, rgb = data.split(maxsplit=4)
-        w, h = int(w), int(h)
+        w, h = (int(v) for v in data.split(None, 3)[1:3])
+        rgb = data[-w * h * 3:]                  # not split(): pixel bytes 09-0D/20 look like whitespace
         out = bytearray(w * h * 4)
         for c in range(3):
             out[c::4] = rgb[c:w * h * 3:3]
@@ -502,7 +511,7 @@ class SdCard:
                 time.sleep(2)
             try:
                 img = lab.sdcard_image()
-            except (RuntimeError, OSError) as e:
+            except (RuntimeError, OSError, SystemExit) as e:   # lab.die() raises SystemExit
                 self.error = str(e)
                 return False
             r = self.qmp.call({"execute": "blockdev-change-medium",
@@ -619,7 +628,10 @@ class Burst:
                 while time.time() >= self.until:
                     self.cv.wait()
             t = time.time()
-            frame = self.qmp.frame()
+            try:
+                frame = self.qmp.frame()
+            except (OSError, ValueError):            # one bad dump must not end the burst thread
+                frame = None
             if frame:
                 with self.clients.lock:
                     targets = list(self.clients.clients)
@@ -692,15 +704,20 @@ class AutorunJob:
             if self.running:
                 raise RuntimeError("a package is already running")
             self.running, self.log = True, []
-        path = os.path.join(RUN, "autorun-upload.zip")
-        with open(path, "wb") as f:
-            f.write(data)
-        threading.Thread(target=self.run, args=(path, reboot, confirm), daemon=True).start()
+        try:
+            path = os.path.join(RUN, "autorun-upload.zip")
+            with open(path, "wb") as f:
+                f.write(data)
+            threading.Thread(target=self.run, args=(path, reboot, confirm), daemon=True).start()
+        except Exception:
+            with self.lock:
+                self.running = False
+            raise
 
     def run(self, path, reboot, confirm):
         try:
             lab.run_autorun(path, reboot=reboot, confirm=confirm, log=self.add)
-            self.add("done: press Results for the script's output")
+            self.add("package launched: press Results for the script's output")
         except Exception as e:                       # shown on the page; the server keeps running
             self.add(f"error: {e}")
         finally:
@@ -719,6 +736,8 @@ def frames_for(controls, name, action, value):
     if tpl is None:
         raise KeyError(f"{name}: no '{action}' frame")
     fields = dict(c)
+    if value is None and action == "press" and "{value}" in tpl:
+        value = 100                      # a pad hit without a velocity: a normal hit
     if value is not None:
         fields["value"] = value
         if c.get("bits") == 14:
@@ -801,8 +820,8 @@ def make_handler(panel, qmp, midi, rear, sd, vnc, pages, burst, job=None):
                                 panel.send(bytes.fromhex(m["hex"]))
                             elif m["t"] == "midi":
                                 midi.send(bytes.fromhex(m["hex"]))
-                        except (KeyError, ValueError):
-                            pass
+                        except (KeyError, ValueError, TypeError):
+                            pass             # a malformed message never closes the page's socket
             except (OSError, ValueError):
                 pass
             finally:
@@ -820,12 +839,14 @@ def make_handler(panel, qmp, midi, rear, sd, vnc, pages, burst, job=None):
                 except Exception as e:
                     return self.reply(500, {"error": str(e)})
             if not 0 < n <= 512 << 20:
-                self.rfile.read(n)
+                self.close_connection = True     # do not buffer a body we are refusing
                 return self.reply(400, {"error": "send a zip of at most 512 MB"})
             data = self.rfile.read(n)
             q = dict(kv.split("=", 1) for kv in self.path.partition("?")[2].split("&") if "=" in kv)
             try:
                 job.start(data, reboot=q.get("reboot", "1") == "1", confirm=q.get("confirm") == "1")
+            except OSError as e:
+                return self.reply(500, {"error": str(e)})
             except RuntimeError as e:
                 return self.reply(409, {"error": str(e)})
             return self.reply(200, job.snapshot())
@@ -845,15 +866,26 @@ def make_handler(panel, qmp, midi, rear, sd, vnc, pages, burst, job=None):
                 png = qmp.screen()
                 return self.reply(200, png, "image/png") if png else self.reply(503, {"error": "no screen"})
             if self.path.startswith("/state"):
-                since = int(self.path.split("since=")[1]) if "since=" in self.path else 0
-                return self.reply(200, self.state(since))
+                m = re.search(r"[?&]since=(\d+)", self.path)
+                return self.reply(200, self.state(int(m.group(1)) if m else 0))
             self.reply(404, {"error": "not found"})
 
         def do_POST(self):
-            n = int(self.headers.get("Content-Length", 0))
+            try:
+                n = int(self.headers.get("Content-Length", 0))
+            except ValueError:
+                n = -1
             if self.path.startswith("/autorun"):
                 return self.autorun_post(n)
-            req = json.loads(self.rfile.read(n) or b"{}")
+            if not 0 <= n <= 1 << 20:
+                self.close_connection = True
+                return self.reply(400, {"error": "bad Content-Length"})
+            try:
+                req = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(req, dict):
+                    raise ValueError("send a JSON object")
+            except ValueError as e:
+                return self.reply(400, {"error": f"bad JSON: {e}"})
             try:
                 if self.path == "/control":
                     with open(CONTROLS) as f:

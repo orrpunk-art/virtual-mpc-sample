@@ -17,4 +17,4 @@ ssh:          ; $(LAB) ssh
 stop:         ; $(LAB) stop
 reset:        ; $(LAB) reset
 status:       ; $(LAB) status
-test:         ; python3 lab.py selftest && python3 panel/server.py --selftest
+test:         ; python3 lab.py selftest && python3 panel/server.py --selftest && python3 -m unittest discover -s tests
