@@ -205,8 +205,8 @@ Packages whose `autorun/autorun.json` has `"askQuestion": false` (root SSH does)
 silently. The card stays in across POWER off/on on the rear panel, so such a package starts
 again at every power-on until the card is ejected, like a card left in the device.
 
-When the MPC is up, the lab prints the script runner's lines of this boot: `run script
-...` means the runner picked the package up; "nothing logged" means it did not (it needs
+When the MPC is up, the lab checks the current boot after a reboot, or journal entries since insertion for a hot swap: `run script
+...` means the runner picked the package up; a launch without that evidence is reported as unconfirmed (it needs
 `autorun/autorun.json`, a matching `autorun.check` and a card it can mount).
 `--results` shows the same lines, the card's files and the tail of the logs scripts leave
 (`autorun/*.txt`, `/run/*/events.txt`). The label has no space: some loaders refuse a card

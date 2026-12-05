@@ -54,6 +54,7 @@ def sweep(knob, a, b, step_ms=8):                            # a hand turn: one 
 
 
 def shot(name):
+    os.makedirs(OUT, exist_ok=True)                          # stock_walk imports this without main()
     p = os.path.join(OUT, name)
     lab.qmp('screendump', filename=p + '.ppm')
     im = Image.open(p + '.ppm').convert('RGB'); im.save(p + '.png'); os.remove(p + '.ppm')

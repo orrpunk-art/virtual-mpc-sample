@@ -18,6 +18,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import socket
 import struct
@@ -69,8 +70,9 @@ def tool(name):
     return path
 
 
-def qmp(command, port=None, **arguments):
-    """One QMP command on the lab VM; returns the reply (dict)."""
+def qmp(command, port=None, check=True, **arguments):
+    """One QMP command on the lab VM; returns the reply (dict). An error reply raises
+    RuntimeError unless check=False; a closed socket raises ConnectionResetError."""
     with socket.create_connection((HOST, port or PORTS["qmp"]), timeout=5) as s:
         f = s.makefile("rw")
         f.readline()
@@ -78,9 +80,14 @@ def qmp(command, port=None, **arguments):
             f.write(json.dumps(cmd) + "\n")
             f.flush()
             while True:
-                reply = json.loads(f.readline())
+                line = f.readline()
+                if not line:
+                    raise ConnectionResetError(f"QMP closed during {command}")
+                reply = json.loads(line)
                 if "event" not in reply:
                     break
+            if "error" in reply and (check or cmd["execute"] == "qmp_capabilities"):
+                raise RuntimeError(f"QMP {cmd['execute']}: {reply['error'].get('desc', reply['error'])}")
         return reply
 
 
@@ -101,11 +108,7 @@ def yes_button():
     """Press SCREEN 3 (the button above the screen under "Yes"). The panel server owns the
     panel UART while it runs, so go through it; without it, write the MCU frames directly."""
     try:
-        for action in ("press", "release"):
-            urllib.request.urlopen(urllib.request.Request(
-                f"http://{HOST}:{PORTS['panel']}/control", method="POST",
-                data=json.dumps({"name": "SCREEN 3", "action": action}).encode()), timeout=3)
-            time.sleep(0.1)
+        press("SCREEN 3", hold=0.1)
     except OSError:
         with socket.create_connection((HOST, PORTS["cs"]), timeout=3) as s:
             s.sendall(bytes.fromhex("90 0E 7F"))                 # SCREEN 3 = note 14
@@ -116,8 +119,10 @@ def yes_button():
 def guest_off():
     try:
         return qmp("query-status")["return"]["status"] == "shutdown"
-    except OSError:
+    except ConnectionError:              # refused or closed: QEMU is gone
         return True
+    except OSError:                      # timeout: QMP is busy, the guest is not known to be off
+        return False
 
 
 def shut_down(timeout=60):
@@ -251,6 +256,10 @@ def patch_dtb(blob):
         "inmusic,az07-pcb-rev": s("A"),
         "serial-number": s("MPCLAB0000001"),
     })
+    # The AC50 power driver discovers its evdev input by the PMIC device name.
+    for node in root.children:
+        if node.name == "gpio-keys":
+            node.props["label"] = s("rk805 pwrkey")
     chosen = root.child("chosen")
     chosen.props.pop("stdout-path", None)     # the first PL011 is the panel, not a console
     chosen.props["inmusic,emmc-content"] = b""
@@ -334,7 +343,7 @@ def cmd_run(a):
     # The DTB is generated from the exact machine options used below; two -serial make
     # QEMU's virt create the second PL011 used for External MIDI.
     raw = os.path.join(RUN, "virt.dtb")
-    subprocess.run([qemu, *machine[:1], "virt,dumpdtb=" + raw, *machine[2:], "-display", "none",
+    subprocess.run([qemu, *machine[:1], "virt,dumpdtb=" + qarg(raw), *machine[2:], "-display", "none",
                     "-serial", "null", "-serial", "null"], check=True, capture_output=True)
     dtb = os.path.join(RUN, "mpc-virt.dtb")
     with open(raw, "rb") as f, open(dtb, "wb") as g:
@@ -377,7 +386,7 @@ def cmd_run(a):
            "-chardev", tcp("cs", PORTS["cs"]), "-serial", "chardev:cs",
            "-chardev", tcp("ext", PORTS["ext_midi"]), "-serial", "chardev:ext",
            "-device", "virtio-serial-pci",
-           "-chardev", tcp("con", PORTS["console"], ",logfile=" + os.path.join(RUN, "console.log")), "-device", "virtconsole,chardev=con",
+           "-chardev", tcp("con", PORTS["console"], ",logfile=" + qarg(os.path.join(RUN, "console.log"))), "-device", "virtconsole,chardev=con",
            "-chardev", tcp("audio", PORTS["audio"]), "-device", "virtserialport,chardev=audio,name=mpclab.audio",
            # host sound: the bridge streams PCM here and the panel page's audio worker plays it,
            # connected straight to this WebSocket (no QEMU audio device, no relay in between)
@@ -395,7 +404,7 @@ def cmd_run(a):
     if a.headless:
         cmd += ["-display", "none"]
     if not WIN:   # 9p share (/lab in the VM) is a convenience; QEMU for Windows has no virtfs
-        cmd += ["-virtfs", f"local,path={SHARE},mount_tag=lab,security_model=none"]
+        cmd += ["-virtfs", f"local,path={qarg(SHARE)},mount_tag=lab,security_model=none"]
     # The panel server is the panel MCU: start it first, as the MCU is there from power-on
     # (the app asks it for the pot positions, MAIN VOLUME included, right at start).
     panel = None
@@ -428,7 +437,7 @@ def cmd_run(a):
                     if not shut_down():
                         print("lab: no shutdown after 60 s (a question on the screen?), quitting QEMU")
                     qmp("quit")
-                except OSError:
+                except (OSError, RuntimeError, KeyboardInterrupt):
                     proc.kill()
     finally:
         if panel:
@@ -443,8 +452,15 @@ def ssh_base():
         # Windows OpenSSH refuses keys readable by others; keep a private copy in the profile.
         dst = os.path.join(os.path.expanduser("~"), ".ssh", "mpclab_ed25519")
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copyfile(key, dst)
-        subprocess.run(["icacls", dst, "/inheritance:r", "/grant:r", f"{os.environ.get('USERNAME', '')}:R"], capture_output=True)
+        with open(key, "rb") as f:
+            want = f.read()
+        have = open(dst, "rb").read() if os.path.exists(dst) else None
+        if have != want:             # the copy is read-only after icacls: write it only when it differs
+            if have is not None:
+                subprocess.run(["icacls", dst, "/grant:r", f"{os.environ.get('USERNAME', '')}:F"], capture_output=True)
+            with open(dst, "wb") as f:
+                f.write(want)
+            subprocess.run(["icacls", dst, "/inheritance:r", "/grant:r", f"{os.environ.get('USERNAME', '')}:R"], capture_output=True)
         key = dst
     return ["-i", key, "-p", str(PORTS["ssh"]), "-o", "StrictHostKeyChecking=no",
             "-o", "UserKnownHostsFile=" + ("NUL" if WIN else "/dev/null"), "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10"]
@@ -460,9 +476,9 @@ def cmd_ssh(a):
 
 def cmd_preload(a):
     dropin = "/run/systemd/system/ac50.service.d/mpclab-preload.conf"
-    if a.lib == "--off":
+    if a.off or a.lib == "--off":
         sys.exit(vm(f"rm -f {dropin} && systemctl daemon-reload && systemctl restart ac50 && systemctl is-active ac50"))
-    name = os.path.basename(a.lib)
+    name = re.sub(r"[^\w.+-]", "_", os.path.basename(a.lib))   # safe in the shell line and the systemd drop-in
     vm("mkdir -p /run/mpclab-preload /run/mpc-lab-ui-test " + os.path.dirname(dropin))
     base = ssh_base()
     port_i = base.index("-p")
@@ -481,7 +497,7 @@ def cmd_stop(a):
         die("the VM is not running")
     try:
         clean_shutdown = shut_down()
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         print(f"lab: guest shutdown failed ({exc}), quitting QEMU: unsaved changes may be lost")
     else:
         if not clean_shutdown:
@@ -539,9 +555,12 @@ def unpack_autorun(zip_path, dest=AUTORUN_DIR, *, legacy=LEGACY):
             if info.is_dir():
                 os.makedirs(target, exist_ok=True)
                 continue
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with z.open(info) as src, open(target, "wb") as out:
-                shutil.copyfileobj(src, out)
+            try:
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with z.open(info) as src, open(target, "wb") as out:
+                    shutil.copyfileobj(src, out)
+            except (FileExistsError, NotADirectoryError, IsADirectoryError):
+                raise ValueError(f"a file and a folder share one name in the zip: {info.filename}")
     if legacy and os.path.isfile(os.path.join(dest, "autorun.json")):    # zipped the folder's contents
         inner = os.path.join(dest, "autorun")
         os.makedirs(inner)
@@ -576,15 +595,23 @@ def guest(command, data=None, timeout=300):
     return r.stdout
 
 
+def card_size_for(card_root):
+    """Card size for a folder: exFAT allocates whole clusters (up to 128 KiB here), so each
+    file counts rounded up; sd-card wants a power of two."""
+    total = sum(-(-os.path.getsize(os.path.join(r, f)) // (128 << 10)) * (128 << 10)
+                for r, _, fs in os.walk(card_root) for f in fs)
+    size = 64 << 20
+    while size < total * 1.3 + (16 << 20):
+        size *= 2
+    return size
+
+
 def make_autorun_card(card_root, label=AUTORUN_LABEL):
     """Fresh exFAT card with card_root's files, written to AUTORUN_IMG; returns its size."""
     import gzip
     import io
     import tarfile
-    total = sum(os.path.getsize(os.path.join(r, f)) for r, _, fs in os.walk(card_root) for f in fs)
-    size = 64 << 20
-    while size < total * 1.3 + (16 << 20):
-        size *= 2                                                   # sd-card wants a power of two
+    size = card_size_for(card_root)
     buf = io.BytesIO()
     def as_root(ti):          # in place: TarInfo.replace() deep-copies the whole archive per file
         ti.uid = ti.gid = 0
@@ -616,32 +643,45 @@ gzip -1 -c $I; rm -f $I"""
 
 def card_swap(path=None):
     """Eject the SD card; insert `path` if given. The guest needs to see the card leave first."""
-    qmp("eject", id="sd0", force=True)
+    qmp("eject", id="sd0", force=True, check=False)     # an empty tray answers with an error
     time.sleep(2)
     if path:
         qmp("blockdev-change-medium", id="sd0", filename=os.path.abspath(path), format="raw")
 
 
 def press(name, hold=0.12):
-    for action in ("press", "release"):
+    """Press and release a panel control through the panel server. A failed press releases
+    the button anyway so it is never left held."""
+    def send(action):
         urllib.request.urlopen(urllib.request.Request(
             f"http://{HOST}:{PORTS['panel']}/control", method="POST",
-            data=json.dumps({"name": name, "action": action}).encode()), timeout=3)
+            data=json.dumps({"name": name, "action": action}).encode()), timeout=3).close()
+    try:
+        send("press")
+        time.sleep(hold)
+    finally:
+        send("release")
         time.sleep(hold)
 
 
 def wait_app(timeout=240):
     """Until the app's audio stream runs (the app is up), plus time for its first screen."""
-    end = time.time() + timeout
-    while time.time() < end:
+    deadline = time.monotonic() + timeout
+    reason = "SSH was unreachable"
+    command = ["ssh", *ssh_base(), "root@" + HOST,
+               "grep -q RUNNING /proc/asound/Loopback/pcm0p/sub0/status"]
+    while (remaining := deadline - time.monotonic()) > 0:
         try:
-            guest("grep -q RUNNING /proc/asound/Loopback/pcm0p/sub0/status", timeout=15)
-            time.sleep(10)
-            return
-        except (RuntimeError, subprocess.TimeoutExpired):
-            time.sleep(3)
-    raise RuntimeError("no app audio in %d s: the boot stalled, or the package stopped the app and did not start its own "
-                       "(python3 lab.py autorun --results; out/run/console.log is the guest console)" % timeout)
+            probe = subprocess.run(command, capture_output=True, timeout=min(15, remaining))
+            if probe.returncode == 0:
+                time.sleep(min(10, max(0, deadline - time.monotonic())))
+                return
+            reason = "SSH was unreachable" if probe.returncode == 255 else "guest responded but app audio was not running"
+        except subprocess.TimeoutExpired:
+            reason = "SSH probe timed out"
+        time.sleep(min(3, max(0, deadline - time.monotonic())))
+    raise RuntimeError(f"boot deadline of {timeout} s reached: {reason} "
+                       "(python3 lab.py autorun --results; out/run/console.log is the guest console)")
 
 
 def run_autorun(zip_path, reboot=True, confirm=False, log=print, label=AUTORUN_LABEL):
@@ -657,6 +697,7 @@ def run_autorun(zip_path, reboot=True, confirm=False, log=print, label=AUTORUN_L
     log("building an exFAT card with the firmware's fdisk/mkfs.exfat in the VM")
     size = make_autorun_card(root, label)
     log(f"card ready: {size >> 20} MiB, label {label}")
+    journal_scope = "-b"
     if reboot:
         # as on the device: power off, insert the card, power on; the stock runner starts
         # the package at power-on (silently when its autorun.json says askQuestion: false)
@@ -679,6 +720,11 @@ def run_autorun(zip_path, reboot=True, confirm=False, log=print, label=AUTORUN_L
             wait_app()
         log(f"MPC is up with the card in: /media/{label}")
     else:
+        bookmark = guest("journalctl -b -n 1 --no-pager --show-cursor").decode(errors="replace")
+        cursor = re.search(r"^-- cursor: (.+)$", bookmark, re.MULTILINE)
+        if not cursor:
+            raise RuntimeError("could not bookmark the guest journal before inserting the card")
+        journal_scope += " --after-cursor=" + shlex.quote(cursor.group(1))
         card_swap(AUTORUN_IMG)
         log(f"card inserted: /media/{label}; the app shows the script's question")
     if confirm:
@@ -686,12 +732,19 @@ def run_autorun(zip_path, reboot=True, confirm=False, log=print, label=AUTORUN_L
         press("SCREEN 1")
         log("confirmed (left button above the screen)")
     time.sleep(5)                        # the runner logs within seconds of the mount
-    runner = [l for l in guest("journalctl -b --no-pager -o short-monotonic 2>/dev/null | grep -iE 'run script|script-runner|autorun'; true").decode(errors="replace").splitlines() if l.strip()]
-    if not runner:
-        requirements = ("a mountable card and a valid autorun/autorun.check" if LEGACY else
-                        "a mountable card and a signed script package or Developer Mode with autorun.sh")
-        runner.append(f"nothing logged; check for {requirements}")
-    log("script runner: " + "\n".join(runner[-6:]))
+    entries = guest(f"journalctl {journal_scope} --no-pager -o cat").decode(errors="replace").splitlines()
+    runner = [line for line in entries if re.search(r"run script|script-runner|autorun", line, re.I)]
+    requirements = ("a mountable card and a valid autorun/autorun.check" if LEGACY else
+                    "a mountable card and a signed script package or Developer Mode with autorun.sh")
+    if runner:
+        log("script runner: " + "\n".join(runner[-6:]))
+    if any(re.search(r"\brun script\s+", line, re.I) for line in runner):
+        log("package launched")
+    else:
+        message = f"package launch unconfirmed in the guest journal; check for {requirements}"
+        if LEGACY:
+            raise RuntimeError(message)
+        log(message)
 
 
 def autorun_results():
@@ -702,7 +755,7 @@ for m in /media/*/; do
     echo; echo "== $m"; ls -la "$m"
     if [ -d "$m/autorun" ]; then ls -la "$m/autorun"; fi
 done
-for f in /media/*/autorun/*.txt /media/*/*.txt /run/*/events.txt /run/*/*.log; do [ -f "$f" ] && {{ echo; echo "== $f"; tail -n 25 "$f"; }; done; true""",
+for f in /media/*/autorun/*.txt /media/*/*.txt /run/*/events.txt /run/*/*.log; do [ -f "$f" ] && { echo; echo "== $f"; tail -n 25 "$f"; }; done; true""",
                  timeout=60).decode(errors="replace")
 
 
@@ -855,8 +908,10 @@ def selftest():
     root.child("chosen").props["stdout-path"] = s("/pl011@9000000")
     root.child("pl011@9000000").props["reg"] = struct.pack(">4I", 0, 0x9000000, 0, 0x1000)
     root.child("pl011@9040000")
+    root.child("gpio-keys")
     blob = patch_dtb(fdt_dump(root, b"\0" * 16))
     r2, rsv = fdt_load(blob)
+    assert r2.child("gpio-keys", False).props["label"] == s("rk805 pwrkey")
     assert rsv == b"\0" * 16
     assert r2.props["model"] == b"MPC Sample\0" and "stdout-path" not in r2.child("chosen").props
     midi = r2.child("pl011@9040000").child("midi")
@@ -960,7 +1015,10 @@ def main():
     r.add_argument("--extra", default="", help="extra kernel arguments")
     r.add_argument("--no-panel", action="store_true", help="do not start the panel server")
     s_ = sub.add_parser("ssh"); s_.add_argument("command", nargs=argparse.REMAINDER)
-    p = sub.add_parser("preload"); p.add_argument("lib")
+    p = sub.add_parser("preload")
+    preload = p.add_mutually_exclusive_group(required=True)
+    preload.add_argument("lib", nargs="?")
+    preload.add_argument("--off", action="store_true")
     ar = sub.add_parser("autorun", help="run an SD autorun package (zip) on the emulated MPC")
     ar.add_argument("zip", nargs="?")
     ar.add_argument("--no-reboot", action="store_true", help="insert the card without restarting the MPC first")
