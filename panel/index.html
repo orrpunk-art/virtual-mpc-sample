@@ -657,16 +657,15 @@ async function pollScreen() {   // fallback (no VNC frames): screendumps over HT
 
 // ===================================================================== sound
 // The bridge in the VM streams the app's output as S16 stereo 44.1 kHz; a worklet plays it from
-// a ring buffer. Guest and sound-card clocks drift, so the worklet resamples by up to 0.3% to
-// hold the buffer near its target (320 frames = 7 ms), raises the target by 128 frames after an
-// underrun and lowers it again after 10 s without one. Measured pad-to-page arrival ~18 ms; the
-// context asks for the smallest output latency (Chrome on macOS: 2.9 + 8 ms instead of 5.8 + 16).
+// a ring buffer. Start with three bridge writes to absorb jitter before the first notes.
+// Resample by up to 0.3% to follow clock drift. Each underrun adds 128 frames to the target.
+// Ten seconds without an underrun lowers the target by 32 frames, down to 320 (7 ms).
 const WORKLETS = `
 class Player extends AudioWorkletProcessor {
   constructor() {
     super();
     this.size = 65536; this.buf = new Float32Array(this.size * 2);
-    this.w = 0; this.r = 0; this.frac = 0; this.target = 320; this.ema = 320;
+    this.w = 0; this.r = 0; this.frac = 0; this.target = 3 * 256; this.ema = this.target;
     this.primed = false; this.under = 0; this.calm = 0; this.t = 0;
     const push = data => {
       const s = new Int16Array(data), n = s.length >> 1;
