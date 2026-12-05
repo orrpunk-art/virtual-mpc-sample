@@ -265,3 +265,13 @@ QMP 5554/5555, audio bridge 5556, sound 5557, VNC 5910 (the page's screen), lab 
 
 Host tools in `scripts/`: `cs.py` (raw bytes on the panel UART), `probe_cs.py` (scan control
 ids), `qmp.py screendump x.png`, `con.py 'cmd'` (run a command on the console).
+
+### Checking the host audio stream
+
+On an idle test instance, boot with `python3 lab.py run --headless --no-panel --extra systemd.mask=ac50.service` to leave the guest playback device free. Keep the audio bridge running and the browser panel closed. With uv on the host and ALSA's `aplay` in the guest, run:
+
+```sh
+uv run --script tools/audio_smoke.py --capture out/audio-smoke.wav
+```
+
+The test generates two seconds of stereo tones and checks all 88,200 frames received over QEMU's PCM WebSocket. Listen to the saved WAV to check the captured sound. To use a recording, install FFmpeg and pass `--source recording.wav --start 30`. If the firmware omits `aplay`, put a compatible arm64 binary in the host's `share/` directory and add `--guest-aplay /lab/aplay` on a 9p-enabled VM.
