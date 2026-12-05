@@ -144,9 +144,10 @@ panel server <--- routing / levels over virtio-serial "mpclab.audio" (TCP 5556) 
 - No QEMU audio device: virtio-snd returned EIO under load and its blocking writes held
   up the bridge. The bridge never blocks on the host side: a full port drops a chunk.
 - The page plays the sound after the first click or key press (browser autoplay rule; a
-  badge shows until then). Its worklet keeps 320 frames (7 ms) queued and resamples by up to
-  0.3 % to follow the guest's clock; after an underrun it raises the queue by 128 frames and
-  lowers it again after 10 s without one. The status line shows the queue and the underruns.
+  badge shows until then). The worklet initially queues three 256-frame bridge writes
+  (17 ms at 44.1 kHz). It resamples by up to 0.3% to follow the guest clock. Each underrun
+  adds 128 frames to the target. Every 10 seconds without an underrun the target drops by
+  32 frames, down to 320 (7 ms). The status line shows the target and the underrun count.
 - Sound bypasses the Python panel server and the page's main thread: measured, chunks left
   QEMU every 5.8 ms (p99 7 ms) but came out of a Python relay with gaps up to 16 ms. The
   context asks for the smallest output latency (`latencyHint: 0`; Chrome on macOS 2.9 + 8 ms
