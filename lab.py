@@ -375,6 +375,7 @@ def cmd_run(a):
     def tcp(name, port, extra=""):
         return f"socket,id={name},host={HOST},port={port},server=on,wait=off{extra}"
 
+    isolation = ",restrict=on" if a.isolate_network else ""
     cmd = [qemu, *machine,
            "-kernel", kernel, "-initrd", os.path.join(OUT, "initramfs.cpio.gz"),
            "-dtb", dtb, "-append", args,
@@ -394,7 +395,7 @@ def cmd_run(a):
            "-vnc", f"{HOST}:{PORTS['vnc'] - 5900}",      # the panel page's screen
            # ssh: the lab's own sshd (port 22 of the lab network). usb_ssh: the device's USB
            # network address 192.168.155.1, port 2222, where community root-SSH autoruns listen
-           "-netdev", f"user,id=net0,hostfwd=tcp:{HOST}:{PORTS['ssh']}-:22,"
+           "-netdev", f"user,id=net0{isolation},hostfwd=tcp:{HOST}:{PORTS['ssh']}-:22,"
                       f"hostfwd=tcp:{HOST}:{PORTS['usb_ssh']}-192.168.155.1:2222",
            "-device", "virtio-net-pci,netdev=net0",
            "-qmp", f"tcp:{HOST}:{PORTS['qmp']},server=on,wait=off",
@@ -1013,6 +1014,7 @@ def main():
     r.add_argument("--headless", action="store_true")
     r.add_argument("--accel", default="auto", help="hvf, kvm, tcg (default: auto)")
     r.add_argument("--extra", default="", help="extra kernel arguments")
+    r.add_argument("--isolate-network", action="store_true", help="block guest-initiated network access, keep forwarded SSH ports")
     r.add_argument("--no-panel", action="store_true", help="do not start the panel server")
     s_ = sub.add_parser("ssh"); s_.add_argument("command", nargs=argparse.REMAINDER)
     p = sub.add_parser("preload")
