@@ -717,7 +717,7 @@ class AutorunJob:
     def run(self, path, reboot, confirm):
         try:
             lab.run_autorun(path, reboot=reboot, confirm=confirm, log=self.add)
-            self.add("package launched: press Results for the script's output")
+            self.add("press Results for the guest journal and script output")
         except Exception as e:                       # shown on the page; the server keeps running
             self.add(f"error: {e}")
         finally:

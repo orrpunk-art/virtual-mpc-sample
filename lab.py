@@ -86,8 +86,8 @@ def qmp(command, port=None, check=True, **arguments):
                 reply = json.loads(line)
                 if "event" not in reply:
                     break
-        if check and "error" in reply:
-            raise RuntimeError(f"QMP {command}: {reply['error'].get('desc', reply['error'])}")
+            if "error" in reply and (check or cmd["execute"] == "qmp_capabilities"):
+                raise RuntimeError(f"QMP {cmd['execute']}: {reply['error'].get('desc', reply['error'])}")
         return reply
 
 
@@ -394,7 +394,7 @@ def cmd_run(a):
            "-vnc", f"{HOST}:{PORTS['vnc'] - 5900}",      # the panel page's screen
            # ssh: the lab's own sshd (port 22 of the lab network). usb_ssh: the device's USB
            # network address 192.168.155.1, port 2222, where community root-SSH autoruns listen
-           "-netdev", f"user,id=net0,restrict=on,hostfwd=tcp:{HOST}:{PORTS['ssh']}-:22,"
+           "-netdev", f"user,id=net0,hostfwd=tcp:{HOST}:{PORTS['ssh']}-:22,"
                       f"hostfwd=tcp:{HOST}:{PORTS['usb_ssh']}-192.168.155.1:2222",
            "-device", "virtio-net-pci,netdev=net0",
            "-qmp", f"tcp:{HOST}:{PORTS['qmp']},server=on,wait=off",
@@ -437,7 +437,7 @@ def cmd_run(a):
                     if not shut_down():
                         print("lab: no shutdown after 60 s (a question on the screen?), quitting QEMU")
                     qmp("quit")
-                except (OSError, KeyboardInterrupt):
+                except (OSError, RuntimeError, KeyboardInterrupt):
                     proc.kill()
     finally:
         if panel:
@@ -497,7 +497,7 @@ def cmd_stop(a):
         die("the VM is not running")
     try:
         clean_shutdown = shut_down()
-    except OSError as exc:
+    except (OSError, RuntimeError) as exc:
         print(f"lab: guest shutdown failed ({exc}), quitting QEMU: unsaved changes may be lost")
     else:
         if not clean_shutdown:
@@ -656,14 +656,11 @@ def press(name, hold=0.12):
         urllib.request.urlopen(urllib.request.Request(
             f"http://{HOST}:{PORTS['panel']}/control", method="POST",
             data=json.dumps({"name": name, "action": action}).encode()), timeout=3).close()
-    send("press")
     try:
+        send("press")
         time.sleep(hold)
     finally:
-        try:
-            send("release")
-        except OSError:
-            pass
+        send("release")
         time.sleep(hold)
 
 
@@ -741,10 +738,13 @@ def run_autorun(zip_path, reboot=True, confirm=False, log=print, label=AUTORUN_L
                     "a mountable card and a signed script package or Developer Mode with autorun.sh")
     if runner:
         log("script runner: " + "\n".join(runner[-6:]))
-    elif not LEGACY:
-        log(f"script runner: nothing logged; check for {requirements}")
-    if LEGACY and not any(re.search(r"\brun script\s+", line, re.I) for line in runner):
-        raise RuntimeError(f"package launch unconfirmed: no run script entry for this attempt; check {requirements}")
+    if any(re.search(r"\brun script\s+", line, re.I) for line in runner):
+        log("package launched")
+    else:
+        message = f"package launch unconfirmed in the guest journal; check for {requirements}"
+        if LEGACY:
+            raise RuntimeError(message)
+        log(message)
 
 
 def autorun_results():

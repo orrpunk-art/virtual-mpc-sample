@@ -1,6 +1,7 @@
 """lab.qmp against a fake QMP server: error replies raise, a closed socket is not 'off' garbage."""
 import json, os, socket, sys, threading, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from pathlib import Path
 import lab  # noqa: E402
 
 
@@ -14,7 +15,7 @@ def serve(replies):
             if r is None:
                 break
             f.write(json.dumps(r) + "\n"); f.flush()
-        c.close(); srv.close()
+        f.close(); c.close(); srv.close()
     threading.Thread(target=run, daemon=True).start()
     return srv.getsockname()[1]
 
@@ -34,7 +35,7 @@ class QmpTests(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as d:
             for i in range(600):
-                open(os.path.join(d, f"f{i}"), "wb").write(b"x")
+                (Path(d) / f"f{i}").write_bytes(b"x")
             # 600 one-byte files occupy 600 clusters (75 MiB), more than their 600 bytes
             self.assertGreaterEqual(lab.card_size_for(d), 128 << 20)
 

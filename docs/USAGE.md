@@ -265,13 +265,3 @@ QMP 5554/5555, audio bridge 5556, sound 5557, VNC 5910 (the page's screen), lab 
 
 Host tools in `scripts/`: `cs.py` (raw bytes on the panel UART), `probe_cs.py` (scan control
 ids), `qmp.py screendump x.png`, `con.py 'cmd'` (run a command on the console).
-
-### Running the host audio smoke test
-
-Use a dedicated test VM with the panel closed, the audio bridge running, its default main stereo output enabled, and the guest playback device free. On an unused lab instance, start it with `python3 lab.py run --headless --no-panel --extra systemd.mask=ac50.service`. The mask applies to this boot. The test requires FFmpeg and uv on the host and an arm64 ALSA `aplay` binary in the guest. If the firmware omits it, place a compatible binary in the host's `share/` folder and pass `--guest-aplay /lab/aplay` on a 9p-enabled instance.
-
-```sh
-uv run --script tools/audio_smoke.py --guest-aplay /lab/aplay --capture out/audio-smoke.wav
-```
-
-The default fixture is Henry's local “Been So Long” DSB master. Use `--source PATH` and `--start SECONDS` to select another stereo excerpt. For an isolated instance with remapped ports, supply `--ssh-port` and `--pcm-port`. The test plays two seconds into the guest ALSA device and compares all 88,200 stereo frames received from QEMU with the expected bridge output. Its coverage ends at the PCM WebSocket, before browser playback.

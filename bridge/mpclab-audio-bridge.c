@@ -132,31 +132,15 @@ static int open_loop_end(snd_pcm_stream_t dir, snd_pcm_t **pcm, unsigned *ch, sn
     snd_pcm_hw_params_t *hw;
     snd_pcm_sw_params_t *sw;
     snd_pcm_uframes_t period = CHUNK;
-    const char *peer = dir == SND_PCM_STREAM_CAPTURE
-        ? "/proc/asound/Loopback/pcm0p/sub0/hw_params"
-        : "/proc/asound/Loopback/pcm0c/sub0/hw_params";
-    FILE *params = fopen(peer, "r");
-    if (!params) return -errno;
-    char line[128], format_name[32];
-    *fmt = SND_PCM_FORMAT_UNKNOWN;
-    *ch = *rate = 0;
-    while (fgets(line, sizeof line, params)) {
-        if (sscanf(line, "format: %31s", format_name) == 1)
-            *fmt = snd_pcm_format_value(format_name);
-        else if (sscanf(line, "channels: %u", ch) != 1)
-            sscanf(line, "rate: %u", rate);
-    }
-    fclose(params);
-    if (*fmt == SND_PCM_FORMAT_UNKNOWN || !*ch || !*rate) return -EAGAIN;
     int err = snd_pcm_open(pcm, "hw:Loopback,1,0", dir, 0);
     if (err < 0) return err;
     snd_pcm_hw_params_alloca(&hw);
     snd_pcm_sw_params_alloca(&sw);
     if ((err = snd_pcm_hw_params_any(*pcm, hw)) < 0 ||
         (err = snd_pcm_hw_params_set_access(*pcm, hw, SND_PCM_ACCESS_RW_INTERLEAVED)) < 0 ||
-        (err = snd_pcm_hw_params_set_format(*pcm, hw, *fmt)) < 0 ||
-        (err = snd_pcm_hw_params_set_channels(*pcm, hw, *ch)) < 0 ||
-        (err = snd_pcm_hw_params_set_rate(*pcm, hw, *rate, 0)) < 0 ||
+        (err = snd_pcm_hw_params_set_format_first(*pcm, hw, fmt)) < 0 ||
+        (err = snd_pcm_hw_params_set_channels_first(*pcm, hw, ch)) < 0 ||
+        (err = snd_pcm_hw_params_set_rate_first(*pcm, hw, rate, NULL)) < 0 ||
         (err = snd_pcm_hw_params_set_period_size_near(*pcm, hw, &period, NULL)) < 0 ||
         (err = snd_pcm_hw_params_set_buffer_size_near(*pcm, hw, &buffer)) < 0 ||
         (err = snd_pcm_hw_params(*pcm, hw)) < 0 ||
@@ -196,30 +180,6 @@ static int pcm_port(void) {   // opened lazily; the port exists only when QEMU w
     return fd;
 }
 
-// Once part of a PCM frame has reached the byte stream, finish that chunk
-// before starting another. A congested port may still drop whole new chunks.
-struct host_tail {
-    unsigned char bytes[HOST_CHUNK * 2 * sizeof(int16_t)];
-    size_t offset, end;
-};
-
-static int send_host_chunk(int fd, struct host_tail *tail, const int16_t *samples) {
-    if (tail->offset < tail->end) {
-        ssize_t n = write(fd, tail->bytes + tail->offset, tail->end - tail->offset);
-        if (n > 0) tail->offset += (size_t)n;
-        if (tail->offset < tail->end) return 0;
-    }
-    size_t size = sizeof tail->bytes;
-    ssize_t n = write(fd, samples, size);
-    if (n <= 0) return 0;
-    if ((size_t)n < size) {
-        tail->offset = 0;
-        tail->end = size - (size_t)n;
-        memcpy(tail->bytes, (const unsigned char *)samples + n, tail->end);
-    }
-    return 1;
-}
-
 // ------------------------------------------------------------------ reader: app output
 static void *reader(void *arg) {
     (void)arg;
@@ -227,7 +187,6 @@ static void *reader(void *arg) {
     static char raw[CHUNK * MAXCH * 4];
     float lp[CHUNK * 2];
     int16_t host[HOST_CHUNK * 2];
-    struct host_tail tail = {0};
     unsigned hn = 0;
     for (;;) {
         while (!running(LOOP_STATUS("p"))) usleep(200000);
@@ -257,7 +216,7 @@ static void *reader(void *arg) {
                 lp[i * 2 + 1] = get(raw, i * ch + 1, w);
                 if (++hn == HOST_CHUNK) {                 // never blocks: a full port drops the chunk
                     int fd = pcm_port();
-                    if (fd >= 0 && !send_host_chunk(fd, &tail, host)) atomic_fetch_add(&drops, 1);
+                    if (fd >= 0 && write(fd, host, sizeof host) != (ssize_t)sizeof host) atomic_fetch_add(&drops, 1);
                     hn = 0;
                 }
             }
@@ -281,12 +240,7 @@ static void *host_in(void *arg) {
         struct pollfd p = { fd, POLLIN, 0 };
         if (poll(&p, 1, 1000) <= 0) continue;
         ssize_t k = read(fd, (char *)buf + have, sizeof buf - have);
-        if (k <= 0) {
-            // A disconnected virtio port repeatedly polls ready and reads EOF.
-            if (k == 0) have = 0;
-            if (k == 0 || errno != EINTR) usleep(100000);
-            continue;
-        }
+        if (k <= 0) { if (k < 0 && errno != EAGAIN) usleep(100000); continue; }
         size_t bytes = have + (size_t)k, frames = bytes / 4;
         for (size_t i = 0; i < frames * 2; i++) lr[i] = buf[i] / 32768.0f;
         ring_push(&host_ring, lr, (unsigned)frames);

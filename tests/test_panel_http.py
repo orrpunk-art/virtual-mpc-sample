@@ -1,5 +1,5 @@
 """Panel HTTP edge cases: bad input must get a reply, never a dropped connection."""
-import json, os, sys, threading, unittest, urllib.error, urllib.request
+import json, os, sys, tempfile, threading, unittest, urllib.error, urllib.request
 from http.server import ThreadingHTTPServer
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "panel"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -30,6 +30,7 @@ class PanelHttp(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
+        cls.srv.server_close()
 
     def post(self, path, body):
         req = urllib.request.Request(self.url + path, data=body, method="POST")
@@ -37,7 +38,8 @@ class PanelHttp(unittest.TestCase):
             with urllib.request.urlopen(req, timeout=5) as r:
                 return r.status
         except urllib.error.HTTPError as e:
-            return e.code
+            with e:
+                return e.code
 
     def test_bad_json_is_400(self):
         self.assertEqual(self.post("/control", b"not json"), 400)
@@ -55,10 +57,6 @@ class PanelHttp(unittest.TestCase):
             self.fail(e.code)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Framing(unittest.TestCase):
     def test_system_common_lengths(self):
         f, rest = server.take_frame(bytearray([0xF1, 0x05, 0x90, 0x3C, 0x64]))
@@ -69,8 +67,14 @@ class Framing(unittest.TestCase):
     def test_frame_with_whitespace_first_pixel(self):
         q = server.Qmp()
         q.call = lambda *a, **k: {"return": {}}
-        q.ppm = os.path.join(os.environ.get("TMPDIR", "/tmp"), "ws-first-pixel.ppm")
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        q.ppm = os.path.join(temp.name, "screen.ppm")
         with open(q.ppm, "wb") as f:
             f.write(b"P6\n2 1\n255\n" + bytes([0x20, 1, 2, 3, 4, 5]))
         out = q.frame()
         self.assertEqual(out, bytes([2, 0, 1, 0]) + bytes([0x20, 1, 2, 0, 3, 4, 5, 0]))
+
+
+if __name__ == "__main__":
+    unittest.main()

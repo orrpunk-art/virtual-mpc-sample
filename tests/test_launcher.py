@@ -1,3 +1,4 @@
+import json
 import os
 import shutil
 import subprocess
@@ -43,12 +44,22 @@ class LauncherTests(unittest.TestCase):
                 guest = Mock(side_effect=[b"run script old\n-- cursor: bookmark", entry])
                 with self.subTest(entry=entry), patch.multiple(lab, guest=guest, unpack_autorun=Mock(return_value=root),
                         guest_off=Mock(return_value=False), make_autorun_card=Mock(return_value=0), card_swap=Mock()), patch("lab.time.sleep"):
-                    if entry.startswith(b"run script"):
-                        lab.run_autorun("test.zip", reboot=False, log=Mock())
-                    else:
-                        with self.assertRaisesRegex(RuntimeError, "unconfirmed"):
-                            lab.run_autorun("test.zip", reboot=False, log=Mock())
+                    job = AutorunJob()
+                    job.run("test.zip", reboot=False, confirm=False)
+                    log = "\n".join(job.snapshot()["log"])
+                    self.assertEqual("package launched" in log, entry.startswith(b"run script"))
+                    if not entry.startswith(b"run script"):
+                        self.assertIn("launch unconfirmed", log)
+                        self.assertEqual("error:" in log, lab.LEGACY)
                     self.assertIn("--after-cursor=bookmark", guest.call_args.args[0])
+
+    def test_press_attempts_release_after_timeout(self):
+        for replies in ([TimeoutError(), Mock()], [Mock(), TimeoutError()]):
+            with patch("lab.urllib.request.urlopen", side_effect=replies) as send:
+                with self.assertRaises(TimeoutError):
+                    lab.press("SCREEN 3", hold=0)
+                actions = [json.loads(call.args[0].data)["action"] for call in send.call_args_list]
+                self.assertEqual(actions, ["press", "release"])
 
     def test_boot_probe_respects_deadline(self):
         for status, reason in [(255, "SSH was unreachable"), (1, "app audio was not running"), (None, "SSH probe timed out"), (0, None)]:
