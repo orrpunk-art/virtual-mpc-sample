@@ -163,6 +163,8 @@ your own MPC Sample:
 
 ### USB-C: network, root SSH and SD autoruns
 
+Add `--isolate-network` to `lab.py run` to block guest-initiated connections to the host and external networks through the virtual Ethernet adapter. Both forwarded SSH ports remain available.
+
 The stock USB gadget runs as on the device (`az0x-usb-gadget@ac50`): the MPC side `usb0`
 gets 192.168.155.1/28 from the firmware's own network config and serves DHCP, and a
 "computer" on the other end of the cable (the lab's emulated USB host, inside the VM) gets
