@@ -2,6 +2,8 @@
 
 **English** · [Русский](README.ru.md) · [中文](README.zh-CN.md)
 
+**Security update (December 17, 2026):** If you downloaded or cloned Virtual MPC Sample before this update, please update to the latest `main` before running it again. [Download the latest version](https://github.com/orrpunk-art/virtual-mpc-sample/archive/refs/heads/main.zip).
+
 The stock firmware of the Akai MPC Sample (1.3.0.12) running unmodified in QEMU, with the
 whole device in your browser: the top panel with the live screen, pads, knobs and buttons,
 the rear panel with its jacks, the SD slot and USB-C. Works on macOS, Linux and Windows;
