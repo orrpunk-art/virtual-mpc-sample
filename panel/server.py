@@ -752,9 +752,27 @@ def frames_for(controls, name, action, value):
     return bytes(out)
 
 
+def valid_panel_headers(headers, port):
+    """Browser guard, not authentication. Local clients on trusted loopback may omit Origin."""
+    authority = f"{HOST}:{port}"
+    hosts = headers.get_all("Host")
+    if hosts != [authority] and not (port == 80 and hosts == [HOST]):
+        return False
+    origin = "http://" + (HOST if port == 80 else authority)
+    return headers.get_all("Origin") in (None, [origin])
+
+
 def make_handler(panel, qmp, midi, rear, sd, vnc, pages, burst, job=None):
     job = job or AutorunJob()
     class H(BaseHTTPRequestHandler):
+        def parse_request(self):
+            if not super().parse_request():
+                return False
+            if not valid_panel_headers(self.headers, self.server.server_port):
+                self.send_error(403)
+                return False
+            return True
+
         def log_message(self, *a):
             pass
 
